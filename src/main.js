@@ -115,8 +115,10 @@ function batteryWatts(){
 }
 var meters=["CPU","GPU","MEM","BAT"], readers=[cpuLoad,gpuLoad,memLoad];
 // Current boot only. Times are Unix seconds. Archive completed minutes after 3 h.
-var trend={recent:[],older:[],range:0,ma:1,lastSave:0,lastDraw:0,win:null,
- widths:[0,10,30,60],buttons:[],w:486,h:370,boot:0,token:"",file:"",ready:false};
+var trend={recent:[],older:[],range:0,ma:1,lastSave:0,lastDraw:0,win:null,sizeKey:"",
+ widths:[0,10,30,60],buttons:[],w:276,h:376,plotX:12,plotW:252,plotH:40,
+ panSec:0,winSec:1800,maxPan:0,drag:null,lastTap:0,
+ boot:0,token:"",file:"",ready:false};
 function bootData(key){
  var d=$.NSMutableData.dataWithLength(64);
  var len=$.NSMutableData.alloc.initWithBase64EncodedStringOptions("QAAAAAAAAAA=",0);
@@ -206,6 +208,7 @@ function trendSeries(rows,k,start,end,windowSec,oldCount,width){
    left++;
   }
   if(time<start)continue;
+  if(time>end)break;
   var x=Math.round(width*(time-start)/Math.max(1,end-start)),y=sum/weight;
   if(pen&&lastX===x){
    var q=result[result.length-1];q[1]+=(y-q[1])/(++q[3]);
@@ -231,9 +234,9 @@ function trendShape(root,x,y,w,h,rgb,alpha,thick){
  l.setLineJoin("round");l.setLineCap("round");root.layer.addSublayer(l);return l;
 }
 function trendLine(layer,pts,lo,hi){
- var path=$.CGPathCreateMutable();
+ var path=$.CGPathCreateMutable(),h=trend.plotH||40;
  for(var i=0;i<pts.length;i++){
-  var p=pts[i],y=48*(p[1]-lo)/(hi-lo);
+  var p=pts[i],y=h*(p[1]-lo)/(hi-lo);
   if(p[2]){
    $.CGPathMoveToPoint(path,null,p[0],y);
    $.CGPathAddLineToPoint(path,null,p[0]+.15,y);
@@ -257,7 +260,12 @@ function trendLabel(root,str,cx,cy,w,size,tint,bold){
 }
 function buildTrend(){
  ObjC.import("QuartzCore");
- var t=trend,frame=$.NSMakeRect(0,0,t.w,t.h),root=$.NSView.alloc.initWithFrame(frame);
+ var t=trend,p=SIZE_PRESETS[state.sizeKey];
+ t.w=state.panel?Math.round(state.panel.frame.size.width):p.width;
+ t.h=376;t.sizeKey=state.sizeKey;
+ t.plotX=12;t.plotW=t.w-24;t.plotH=40;
+ if(t.win)t.win.orderOut($());
+ var frame=$.NSMakeRect(0,0,t.w,t.h),root=$.NSView.alloc.initWithFrame(frame);
  var win=$.DoubaoFloatingPanel.alloc.initWithContentRectStyleMaskBackingDefer(frame,128,$.NSBackingStoreBuffered,false);
  win.setFloatingPanel(true);win.setBecomesKeyOnlyIfNeeded(true);win.setHidesOnDeactivate(false);
  win.setOpaque(false);win.setBackgroundColor($.NSColor.clearColor);win.setHasShadow(true);
@@ -266,69 +274,95 @@ function buildTrend(){
  root.layer.setBackgroundColor($.CGColorCreateGenericRGB(.075,.09,.135,.99));
  root.layer.setBorderColor($.CGColorCreateGenericRGB(1,1,1,.2));root.layer.setBorderWidth(1);
  var white=$.NSColor.whiteColor,muted=color(.66,.71,.8,1);
- t.buttons=[];t.lines=[];t.dots=[];t.values=[];t.times=[];
- function row(title,labels,cy,base){
-  var gap=6,w=(366-gap*(labels.length-1))/labels.length,h=30;
-  trendLabel(root,title,54,cy,90,base?13:15,base?muted:white,true);
+ t.buttons=[];t.lines=[];t.dots=[];t.values=[];t.times=[];t.ranges=[];
+ function row(labels,cy,h,fontSize,base){
+  var gap=4,bw=(t.plotW-gap*(labels.length-1))/labels.length;
   labels.forEach(function(txt,i){
-   var x=103+i*(w+gap),y=cy-h/2;
-   var b=rectBox(root,$.NSMakeRect(x,y,w,h),8,color(1,1,1,.065));
-   var l=trendLabel(root,txt,x+w/2,cy,w,13,white,true);
-   t.buttons.push({box:b,x:x,y:y,w:w,h:h,idx:base+i,label:l});
+   var x=t.plotX+i*(bw+gap),y=cy-h/2;
+   var b=rectBox(root,$.NSMakeRect(x,y,bw,h),7,color(1,1,1,.065));
+   var l=trendLabel(root,txt,x+bw/2,cy,bw,fontSize,white,true);
+   t.buttons.push({box:b,x:x,y:y,w:bw,h:h,idx:base+i,label:l});
   });
  }
- row("性能趋势",["30 分钟","3 小时","本次开机"],343,0);
- row("移动平均",["原始","10 秒","30 秒","1 分钟"],305,3);
+ row(["30分","1小时","3小时","开机"],353,24,11,0);
+ row(["原始","10秒","30秒","1分"],325,22,10.5,4);
  var colors=[[.48,.74,1],[.32,.88,.74],[.79,.66,1],[1,.61,.4]];
+ var names=["CPU","GPU","内存","电池"];
  for(var i=0;i<4;i++){
-  var y=226-i*62,c=colors[i],ink=color(c[0],c[1],c[2],1);
-  trendLabel(root,["CPU","GPU","内存","电池功率"][i],54,y+35,92,12,ink,true);
-  t.values.push(trendLabel(root,"—",54,y+14,92,17,white,true));
-  var grid=trendShape(root,103,y,318,48,[1,1,1],.105,.8),g=$.CGPathCreateMutable();
+  var y=246-i*62,c=colors[i],ink=color(c[0],c[1],c[2],1);
+  var nm=trendLabel(root,names[i],t.plotX+18,y+49,38,11,ink,true);
+  nm.setAlignment(0);
+  var val=trendLabel(root,"—",t.plotX+78,y+49,72,12,white,true);
+  val.setAlignment(0);
+  t.values.push(val);
+  var rng=trendLabel(root,i===3?"±W":"0–100%",t.w-t.plotX-42,y+49,84,9.5,muted,false);
+  rng.setAlignment(2);
+  t.ranges.push(rng);
+  var grid=trendShape(root,t.plotX,y,t.plotW,t.plotH,[1,1,1],.105,.8),g=$.CGPathCreateMutable();
   for(var j=0;j<=4;j++){
-   $.CGPathMoveToPoint(g,null,j*79.5,0);$.CGPathAddLineToPoint(g,null,j*79.5,48);
+   var gx=j*t.plotW/4;
+   $.CGPathMoveToPoint(g,null,gx,0);$.CGPathAddLineToPoint(g,null,gx,t.plotH);
   }
   for(j=0;j<=2;j++){
-   $.CGPathMoveToPoint(g,null,0,j*24);$.CGPathAddLineToPoint(g,null,318,j*24);
+   var gy=j*t.plotH/2;
+   $.CGPathMoveToPoint(g,null,0,gy);$.CGPathAddLineToPoint(g,null,t.plotW,gy);
   }
   grid.setPath(g);
-  t.lines.push(trendShape(root,103,y,318,48,c,1,1.65));
-  t.dots.push(trendShape(root,103,y,318,48,c,1,5));
-  var top=trendLabel(root,"100%",452,y+46,58,10,muted,false),bottom=trendLabel(root,"0%",452,y+2,58,10,muted,false);
-  if(i===3){t.top=top;t.bottom=bottom;t.zero=trendShape(root,103,y,318,48,[1,1,1],.36,.9);}
+  t.lines.push(trendShape(root,t.plotX,y,t.plotW,t.plotH,c,1,1.6));
+  t.dots.push(trendShape(root,t.plotX,y,t.plotW,t.plotH,c,1,4.5));
+  if(i===3)t.zero=trendShape(root,t.plotX,y,t.plotW,t.plotH,[1,1,1],.36,.9);
  }
- for(i=0;i<5;i++)t.times.push(trendLabel(root,"",103+i*79.5,26,78,10,muted,false));
- t.note=trendLabel(root,"",t.w/2,10,466,10,muted,false);
+ var timeW=Math.floor(t.plotW/3);
+ t.times.push(trendLabel(root,"",t.plotX+timeW/2,40,timeW,9.5,muted,false));
+ t.times[0].setAlignment(0);
+ t.times.push(trendLabel(root,"",t.w/2,40,timeW,9.5,muted,false));
+ t.times.push(trendLabel(root,"",t.w-t.plotX-timeW/2,40,timeW,9.5,muted,false));
+ t.times[2].setAlignment(2);
+ t.note=trendLabel(root,"",t.w/2,18,t.plotW,9.5,muted,false);
  var touch=$.DoubaoTrendTouch.alloc.initWithFrame(frame);root.addSubview(touch);win.setContentView(root);
  t.touch=touch;t.root=root;t.win=win;
 }
 function drawTrend(){
- var t=trend,rows=t.range===2?t.older.concat(t.recent):t.recent;
+ var t=trend,rows=t.older.concat(t.recent);
  if(!rows.length)return;
- var last=rows[rows.length-1],end=last[0],start=t.range===2?Math.min(t.boot,end-1):end-[1800,10800][t.range];
- t.lastDraw=end;
+ var last=rows[rows.length-1],latest=last[0],earliest=rows[0][0];
+ var span=t.range===3?Math.max(60,latest-Math.min(t.boot,earliest)):[1800,3600,10800][t.range];
+ t.winSec=span;
+ t.maxPan=Math.max(0,(latest-earliest)-span);
+ if(t.panSec<0)t.panSec=0;
+ if(t.panSec>t.maxPan)t.panSec=t.maxPan;
+ var end=latest-t.panSec,start=end-span;
+ t.lastDraw=latest;
  $.CATransaction.begin;$.CATransaction.setDisableActions(true);
  try{
   t.buttons.forEach(function(b){
-   var active=b.idx===t.range||b.idx===t.ma+3;
+   var active=b.idx===t.range||b.idx===t.ma+4;
    b.box.setFillColor(active?color(.16,.39,.88,1):color(1,1,1,.075));
   });
-  var all=t.older.length?t.older[0][0]:rows[0][0];
   var days=end-start>=86400;
-  for(var i=0;i<5;i++)t.times[i].setStringValue(trendTime(start+(end-start)*i/4,days));
-  t.note.setStringValue((t.file?"记录始于 ":"仅本次运行  ")+trendTime(all,true)+"   ·   每 2 秒采样   ·   空白处无采样   ·   电池正值充电，负值放电");
+  t.times[0].setStringValue(trendTime(start,days));
+  t.times[1].setStringValue(trendTime(start+(end-start)/2,days));
+  t.times[2].setStringValue(trendTime(end,days));
+  if(t.panSec>1){
+   t.note.setStringValue("← 历史回看 · 双击回实时");
+  }else if(t.maxPan>0){
+   t.note.setStringValue("左右拖动查看历史 · 实时");
+  }else{
+   t.note.setStringValue("始于 "+trendTime(earliest,true)+" · 2秒采样");
+  }
   for(var k=1;k<=4;k++){
-   var series=trendSeries(rows,k,start,end,t.widths[t.ma],t.range===2?t.older.length:0,318);
+   var series=trendSeries(rows,k,start,end,t.widths[t.ma],t.older.length,t.plotW);
    var lo=0,hi=100;
    if(k===4){
     lo=-1;hi=1;
     series.forEach(function(p){lo=Math.min(lo,Math.floor(p[1]));hi=Math.max(hi,Math.ceil(p[1]));});
-    t.top.setStringValue("+"+hi+" W");t.bottom.setStringValue(lo+" W");
-    trendLine(t.zero,[[0,0,true],[318,0,false]],lo,hi);
+    t.ranges[3].setStringValue(lo+"..+"+hi+" W");
+    trendLine(t.zero,[[0,0,true],[t.plotW,0,false]],lo,hi);
    }
    t.values[k-1].setStringValue(trendValue(k,last[k]));
    trendLine(t.lines[k-1],series,lo,hi);
-   trendLine(t.dots[k-1],series.length&&last[k]!==null?[[318,series[series.length-1][1],true]]:[],lo,hi);
+   var showDot=t.panSec<=1&&series.length&&last[k]!==null;
+   trendLine(t.dots[k-1],showDot?[[t.plotW,series[series.length-1][1],true]]:[],lo,hi);
   }
  }finally{$.CATransaction.commit;}
 }
@@ -339,13 +373,13 @@ function toggleTrend(){
  if(state.isCapturing)return;
  hidePad();
  try{
-  if(!t.win)buildTrend();
+  if(!t.win||t.sizeKey!==state.sizeKey)buildTrend();
   var f=state.panel.frame,v=state.panel.screen.visibleFrame;
   var above=f.origin.y+f.size.height+8,below=f.origin.y-t.h-8;
   var x=f.origin.x,y=above+t.h<=v.origin.y+v.size.height?above:below;
   if(y<v.origin.y&&above+t.h>v.origin.y+v.size.height){
    x=f.origin.x+f.size.width+t.w+8<=v.origin.x+v.size.width?f.origin.x+f.size.width+8:f.origin.x-t.w-8;
-   y=f.origin.y-t.h/2;
+   y=f.origin.y+(f.size.height-t.h)/2;
   }
   x=Math.max(v.origin.x+4,Math.min(x,v.origin.x+v.size.width-t.w-4));
   y=Math.max(v.origin.y+4,Math.min(y,v.origin.y+v.size.height-t.h-4));
@@ -360,11 +394,42 @@ function trendHit(pt){
 function registerTrend(){
  ObjC.registerSubclass({name:"DoubaoTrendTouch",superclass:"NSView",methods:{
   "acceptsFirstMouse:":function(e){return true;},
-  "mouseDown:":function(e){trend.down=trendHit(e.locationInWindow);},
+  "mouseDown:":function(e){
+   var pt=e.locationInWindow;
+   trend.down=trendHit(pt);
+   trend.drag=trend.down<0?{x:pt.x,pan:trend.panSec,moved:false}:null;
+  },
+  "mouseDragged:":function(e){
+   var d=trend.drag;
+   if(!d||trend.maxPan<=0)return;
+   var dx=Number(e.locationInWindow.x)-d.x;
+   if(!d.moved&&Math.abs(dx)<4)return;
+   d.moved=true;
+   var next=d.pan+(dx/Math.max(1,trend.plotW))*trend.winSec;
+   trend.panSec=Math.max(0,Math.min(trend.maxPan,next));
+   drawTrend();
+  },
   "mouseUp:":function(e){
-   var a=trendHit(e.locationInWindow);
+   var pt=e.locationInWindow,d=trend.drag;
+   trend.drag=null;
+   if(d){
+    if(!d.moved&&trend.panSec>0){
+     var now=Date.now();
+     if(now-(trend.lastTap||0)<380){trend.panSec=0;trend.lastTap=0;drawTrend();}
+     else trend.lastTap=now;
+    }
+    return;
+   }
+   var a=trendHit(pt);
    if(a<0||a!==trend.down)return;
-   if(a<3)trend.range=a;else trend.ma=a-3;
+   if(a<4){trend.range=a;trend.panSec=0;}else trend.ma=a-4;
+   drawTrend();
+  },
+  "scrollWheel:":function(e){
+   if(trend.maxPan<=0)return;
+   var dx=Number(e.scrollingDeltaX)*(e.hasPreciseScrollingDeltas?1:12);
+   if(Math.abs(dx)<0.5)return;
+   trend.panSec=Math.max(0,Math.min(trend.maxPan,trend.panSec+(dx/Math.max(1,trend.plotW))*trend.winSec));
    drawTrend();
   }
  }});
