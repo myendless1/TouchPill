@@ -1131,7 +1131,7 @@ function voiceFailure(){
   alert.setInformativeText("请确认已启用豆包拼音，点一下要输入的文本框，再点麦克风。");
   alert.runModal;
 }
-edits.push(["左",123,0],["右",124,0],["下",125,0],["上",126,0],["Tab",48,0,"arrow.right.to.line"],["回车",36,0,"return"]);
+edits.push(["左",123,0],["右",124,0],["下",125,0],["上",126,0],["Tab",48,0,"arrow.right.to.line"],["回车",36,0,"return"],["Control + 空格",49,0x40000,"space"]);
 var pad={buttons:[],view:null,window:null,held:false,choice:-1};
 function rectBox(parent,r,radius,fill){
   var b=$.NSBox.alloc.initWithFrame(r);
@@ -1169,15 +1169,15 @@ function showKeyboard(){
 }
 function padGeometry(p){
   var step=p.cell+2;
-  pad.w=7*step+12;
+  pad.w=8*step+12;
   pad.h=p.height+step;
   pad.d=p.badgeSize;
   pad.step=step;
   pad.centers=[];
-  // All existing edit actions keep their ordering. Extra actions use the last column.
-  var columns=[0,1,2,3,4,5,1,0,6,6,5,3,4,2];
+  // All existing edit actions keep their ordering. Extra actions use the last columns.
+  var columns=[0,1,2,3,4,5,1,0,6,6,5,3,4,2,7];
   for(var i=0;i<columns.length;i++){
-    pad.centers[i]={x:pad.w/2+(columns[i]-3)*step,y:p.height/2+((i<4||i===8||i===10||i===12)?step:0)};
+    pad.centers[i]={x:pad.w/2+(columns[i]-3.5)*step,y:p.height/2+((i<4||i===8||i===10||i===12||i===14)?step:0)};
   }
 
 }
@@ -1231,6 +1231,14 @@ function buildPad(){
       pad.mouseIcon=glyph(root,"cursorarrow",c.x,c.y,p.iconSize,white,"打开触摸板");
     }else if(i===11){
       glyph(root,"shift",c.x,c.y,size,white,"切换摇杆选字");
+    }else if(i===14){
+      var spaceLabel=$.NSTextField.labelWithString("⌃␣");
+      spaceLabel.setAlignment($.NSTextAlignmentCenter);
+      spaceLabel.setFont($.NSFont.systemFontOfSizeWeight(Math.round(d*0.32),$.NSFontWeightSemibold));
+      spaceLabel.setTextColor(color(0.45,0.85,1,1));
+      var spH=Math.ceil(spaceLabel.intrinsicContentSize.height),spW=Math.ceil(spaceLabel.intrinsicContentSize.width);
+      spaceLabel.setFrame($.NSMakeRect(c.x-spW/2,Math.round(c.y-spH/2),spW,spH));
+      spaceLabel.setAccessibilityLabel("Control + 空格");root.addSubview(spaceLabel);
     }else if(i===8){
 
       var quitLabel=$.NSTextField.labelWithString("⌘Q");
@@ -1986,6 +1994,7 @@ function registerPad(){
 
      if(choice===8){quitFront(state.editPID);return;}
      if(choice===9){fillOnce(state.editPID);return;}
+     if(choice===14){fireEdit(12);return;}
      fireEdit(choice===7?10:choice);
 
    }
