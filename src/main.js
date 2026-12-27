@@ -435,6 +435,7 @@ var state = {
   dragStartOrigin: null,
 
   sizeKey: "large",
+  padLayout: "grid",
   keyPreset: "auto",
   shotPreset: "area_file",
   detectedKeyCode: 58,
@@ -513,11 +514,16 @@ function loadPreferences() {
   if (savedShot && SCREENSHOT_PRESETS[savedShot]) {
     state.shotPreset = savedShot;
   }
+  var savedLayout = ObjC.unwrap(d.stringForKey(DEFAULTS_PREFIX + "padLayout"));
+  if (savedLayout === "grid" || savedLayout === "fan") {
+    state.padLayout = savedLayout;
+  }
 }
 
 function savePreferences() {
   var d = getDefaults();
   d.setObjectForKey(state.sizeKey, DEFAULTS_PREFIX + "size");
+  d.setObjectForKey(state.padLayout, DEFAULTS_PREFIX + "padLayout");
   d.setObjectForKey(state.keyPreset, DEFAULTS_PREFIX + "keyPreset");
   d.setObjectForKey(state.shotPreset, DEFAULTS_PREFIX + "shotPreset");
   d.synchronize;
@@ -1097,7 +1103,7 @@ function editEvents(action){
   return [down,up];
 }
 function fireEdit(index){
-  if (!edits[index] || state.isVoiceActive || frontPID()!==state.editPID) return;
+  if (!edits[index] || frontPID()!==state.editPID) return;
   var action=edits[index];
   // Only the arrow down carries Shift. Never latch a system modifier.
   if(index>=6&&index<=9&&pad.selectPID===state.editPID)
@@ -1167,19 +1173,55 @@ function showKeyboard(){
    if(Number(task.terminationStatus)!==0)throw Error("open");
  }catch(e){quickAlert("未能打开 Glide","请检查应用程序文件夹中的 Glide 能否正常启动。");}
 }
-function padGeometry(p){
-  var step=p.cell+2;
-  pad.w=8*step+12;
-  pad.h=p.height+step;
-  pad.d=p.badgeSize;
+function padGeometry(p,side){
+  var step=p.cell+2,d=p.badgeSize;
+  pad.d=d;
   pad.step=step;
   pad.centers=[];
-  // All existing edit actions keep their ordering. Extra actions use the last columns.
-  var columns=[0,1,2,3,4,5,1,0,6,6,5,3,4,2,7];
-  for(var i=0;i<columns.length;i++){
-    pad.centers[i]={x:pad.w/2+(columns[i]-3.5)*step,y:p.height/2+((i<4||i===8||i===10||i===12||i===14)?step:0)};
+  if(state.padLayout==="fan"){
+    var inner=[6,13,3,1,2,14];
+    var outer=[0,7,11,4,5,12,10,9,8];
+    var r1=Math.round(step*2.15),r2=r1+Math.round(step*1.12);
+    var dir=side||-1;
+    var raw={};
+    function placeArc(items,radius){
+      var n=items.length;
+      var da=2*Math.asin(Math.min(0.92,(step*1.04)/(2*radius)));
+      for(var k=0;k<n;k++){
+        var ang=(k-(n-1)/2)*da;
+        raw[items[k]]={x:dir*radius*Math.cos(ang),y:radius*Math.sin(ang)};
+      }
+    }
+    placeArc(inner,r1);
+    placeArc(outer,r2);
+    var minX=Infinity,maxX=-Infinity,minY=Infinity,maxY=-Infinity;
+    for(var id=0;id<15;id++){
+      var pt=raw[id];
+      if(pt.x<minX)minX=pt.x;
+      if(pt.x>maxX)maxX=pt.x;
+      if(pt.y<minY)minY=pt.y;
+      if(pt.y>maxY)maxY=pt.y;
+    }
+    var margin=Math.ceil(d/2)+10;
+    pad.w=Math.ceil(maxX-minX)+margin*2;
+    pad.h=Math.ceil(maxY-minY)+margin*2;
+    for(var j=0;j<15;j++){
+      pad.centers[j]={x:raw[j].x-minX+margin,y:raw[j].y-minY+margin};
+    }
+    return;
   }
-
+  // 4-column grid: rows ordered bottom (thumb-closest) to top, each row centered.
+  var rows=[[6,13,9],[7,11,4,5],[12,10,14,8],[0,1,2,3]];
+  var maxCols=4;
+  pad.w=Math.max(p.width,maxCols*step+14);
+  pad.h=rows.length*step+14;
+  for(var r=0;r<rows.length;r++){
+    var row=rows[r],n=row.length;
+    var y=pad.h/2+(r-(rows.length-1)/2)*step;
+    for(var c=0;c<n;c++){
+      pad.centers[row[c]]={x:pad.w/2+(c-(n-1)/2)*step,y:y};
+    }
+  }
 }
 function glyph(parent,name,x,y,size,tint,desc){
   var image=makeSymbolImage(name,size,tint);
@@ -1198,24 +1240,29 @@ function moveStick(dx,dy){
   var c=pad.centers[6],r=pad.capSize/2;
   pad.cap.setFrameOrigin($.NSMakePoint(c.x-r+Math.round(dx*scale),c.y-r+Math.round(dy*scale)));
 }
-function buildPad(){
-  var p=SIZE_PRESETS[state.sizeKey];
-  padGeometry(p);
+function buildPad(side){
+  var p=SIZE_PRESETS[state.sizeKey],fan=state.padLayout==="fan";
+  padGeometry(p,side);
   pad.sizeKey=state.sizeKey;
+  pad.layout=state.padLayout;
+  pad.side=side||-1;
   pad.buttons=[];
   var frame=$.NSMakeRect(0,0,pad.w,pad.h);
   var win=$.DoubaoFloatingPanel.alloc.initWithContentRectStyleMaskBackingDefer(frame,128,$.NSBackingStoreBuffered,false);
   win.setFloatingPanel(true);win.setBecomesKeyOnlyIfNeeded(true);win.setHidesOnDeactivate(false);
-  win.setOpaque(false);win.setBackgroundColor($.NSColor.clearColor);win.setHasShadow(true);
+  win.setOpaque(false);win.setBackgroundColor($.NSColor.clearColor);win.setHasShadow(!fan);
   win.setLevel($.NSStatusWindowLevel);win.setCollectionBehavior(1|16|256);
   var root=$.NSView.alloc.initWithFrame(frame);
-  var shell=rectBox(root,frame,Math.round(p.height*0.38),color(0.085,0.10,0.145,0.96));
-  shell.setBorderType($.NSLineBorder);
-  shell.setBorderWidth(1);shell.setBorderColor(color(1,1,1,0.19));
+  if(!fan){
+    var shell=rectBox(root,frame,Math.round(p.height*0.38),color(0.085,0.10,0.145,0.96));
+    shell.setBorderType($.NSLineBorder);
+    shell.setBorderWidth(1);shell.setBorderColor(color(1,1,1,0.19));
+  }
   var white=$.NSColor.whiteColor,d=pad.d;
   pad.centers.forEach(function(c,i){
-    var bg=i===13?color(.035,.53,.43,1):i===6?color(0.16,0.40,0.96,1):color(1,1,1,0.115);
+    var bg=i===13?color(.035,.53,.43,1):i===6?color(0.16,0.40,0.96,1):(fan?color(0.085,0.10,0.145,0.94):color(1,1,1,0.115));
     var b=rectBox(root,$.NSMakeRect(c.x-d/2,c.y-d/2,d,d),d/2,bg);
+    if(fan){b.setBorderType($.NSLineBorder);b.setBorderWidth(1);b.setBorderColor(color(1,1,1,0.22));}
     pad.buttons[i]={box:b,fill:bg};
     var size=p.iconSize-2;
     if(i===6){
@@ -1288,7 +1335,7 @@ function startDelete(){
 }
 function tickDelete(){
   var now=padClock(),up=releaseCount();
-  if(pad.choice!==3||!pad.window.isVisible||state.isVoiceActive||frontPID()!==state.editPID||
+  if(pad.choice!==3||!pad.window.isVisible||frontPID()!==state.editPID||
      (up!==null&&pad.upCount!==null&&up!==pad.upCount)){
     stopPad();return;
   }
@@ -1323,16 +1370,40 @@ function hidePad(){closeTrack();clearPointer();closeTrend();clearFill();setSelec
 }
 function showShortcuts(){closeTrend();if(state.isCapturing)return;
   if(pad.window && pad.window.isVisible){hidePad();return;}
-  if(state.isVoiceActive)stopVoice();
   if(!checkAccessibility(false)){checkAccessibility(true);openAccessibilitySettings();return;}
-  if(!pad.window || pad.sizeKey!==state.sizeKey)buildPad();
-  state.editPID=frontPID();
   var f=state.panel.frame, vf=state.panel.screen.visibleFrame;
-  var above=f.origin.y+f.size.height+7;
-  var y=above+pad.h+8<=vf.origin.y+vf.size.height?above:f.origin.y-pad.h-7;
-  var o=clampOriginToVisibleScreens(f.origin.x+f.size.width-pad.w,y,pad.w,pad.h);
+  var side=(f.origin.x+f.size.width/2>=vf.origin.x+vf.size.width/2)?-1:1;
+  if(!pad.window || pad.sizeKey!==state.sizeKey || pad.layout!==state.padLayout || (state.padLayout==="fan"&&pad.side!==side)){
+    if(pad.window)pad.window.orderOut($());
+    buildPad(side);
+  }
+  state.editPID=frontPID();
+  var above=f.origin.y+f.size.height+7,below=f.origin.y-pad.h-7;
+  var x,y;
+  if(state.padLayout==="fan"){
+    if(above+pad.h+8<=vf.origin.y+vf.size.height){
+      x=side<0?(f.origin.x+f.size.width-pad.w):f.origin.x;y=above;
+    }else if(below>=vf.origin.y+8){
+      x=side<0?(f.origin.x+f.size.width-pad.w):f.origin.x;y=below;
+    }else{
+      x=side<0?(f.origin.x-pad.w-8):(f.origin.x+f.size.width+8);
+      y=f.origin.y+(f.size.height-pad.h)/2;
+    }
+  }else{
+    y=above+pad.h+8<=vf.origin.y+vf.size.height?above:below;
+    x=f.origin.x+(f.size.width-pad.w)/2;
+  }
+  var o=clampOriginToVisibleScreens(x,y,pad.w,pad.h);
   pad.window.setFrameOrigin($.NSMakePoint(o.x,o.y));pad.window.orderFrontRegardless;
   state.keysBox.setFillColor(color(0.17,0.38,0.87,1));
+}
+function setPadLayout(mode){
+  if(mode!=="grid"&&mode!=="fan")return;
+  state.padLayout=mode;
+  savePreferences();
+  refreshMenuStates();
+  var wasOpen=pad.window&&pad.window.isVisible&&!pad.track&&!pad.list;
+  if(wasOpen){hidePad();showShortcuts();}
 }
 function choiceAt(pt){
   if(pad.list)return pickerHit(pt);
@@ -1832,7 +1903,7 @@ function runPointerClick(){
  m.pending=null;
  if(job.phase==="wait"){
   if(m.gesture||!m.target||m.target.x!==job.x||m.target.y!==job.y||!pad.window.isVisible||
-     pad.list||temporaryPaste||state.isVoiceActive||state.isCapturing)
+     pad.list||temporaryPaste||state.isCapturing)
    return failPointerClick("已取消 · 操作已变化");
   if(job.pid!==frontPID())return failPointerClick("已取消 · 前台应用已切换");
   if(padClock()-job.time>900)return failPointerClick("已取消 · 等待超时");
@@ -1891,7 +1962,7 @@ function runPointerClick(){
 function finishPointer(pt){
  var m=pointerPad,g=m.gesture,now=padClock();
  try{
-  if(!g||g.cancel||!pad.window.isVisible||g.pid!==frontPID()||state.isVoiceActive||state.isCapturing||pad.list||temporaryPaste)return failPointerClick("已取消 · 操作已变化");
+  if(!g||g.cancel||!pad.window.isVisible||g.pid!==frontPID()||state.isCapturing||pad.list||temporaryPaste)return failPointerClick("已取消 · 操作已变化");
   if(g.drag){
    pointerFeedback("移动完成");
    dragPointer(pt);
@@ -2180,6 +2251,10 @@ function refreshMenuStates() {
   if (items.sizeSmall)  items.sizeSmall.setState(state.sizeKey === "small" ? $.NSControlStateValueOn : $.NSControlStateValueOff);
   if (items.sizeMedium) items.sizeMedium.setState(state.sizeKey === "medium" ? $.NSControlStateValueOn : $.NSControlStateValueOff);
   if (items.sizeLarge)  items.sizeLarge.setState(state.sizeKey === "large" ? $.NSControlStateValueOn : $.NSControlStateValueOff);
+
+  // Pad layout
+  if (items.layoutGrid) items.layoutGrid.setState(state.padLayout === "grid" ? $.NSControlStateValueOn : $.NSControlStateValueOff);
+  if (items.layoutFan)  items.layoutFan.setState(state.padLayout === "fan" ? $.NSControlStateValueOn : $.NSControlStateValueOff);
 }
 
 function registerClasses() {
@@ -2340,6 +2415,14 @@ function registerClasses() {
         types: ["void", ["id"]],
         implementation: function(sender) { applySizePreset("large"); }
       },
+      "setLayoutGrid:": {
+        types: ["void", ["id"]],
+        implementation: function(sender) { setPadLayout("grid"); }
+      },
+      "setLayoutFan:": {
+        types: ["void", ["id"]],
+        implementation: function(sender) { setPadLayout("fan"); }
+      },
       "setKeyAuto:": {
         types: ["void", ["id"]],
         implementation: function(sender) { setKeyPreset("auto"); }
@@ -2489,6 +2572,11 @@ function buildMenu() {
   state.menuItems.sizeSmall  = addItem("  小", "setSizeSmall:", true);
   state.menuItems.sizeMedium = addItem("  中", "setSizeMedium:", true);
   state.menuItems.sizeLarge  = addItem("  大（适合触屏）", "setSizeLarge:", true);
+  menu.addItem($.NSMenuItem.separatorItem);
+
+  addItem("快捷面板样式", "", false);
+  state.menuItems.layoutGrid = addItem("  四列网格（默认）", "setLayoutGrid:", true);
+  state.menuItems.layoutFan  = addItem("  双层扇形", "setLayoutFan:", true);
   menu.addItem($.NSMenuItem.separatorItem);
 
   state.menuItems.openAX = addItem("打开权限设置…", "openAXSettings:", true);
