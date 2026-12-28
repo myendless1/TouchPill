@@ -1,6 +1,7 @@
 ObjC.import("Cocoa");
 ObjC.import("CoreGraphics");
 ObjC.import("ApplicationServices");
+try { ObjC.import("ServiceManagement"); } catch (e) {}
 
 var DEFAULTS_PREFIX = "DoubaoVoiceButton_";
 
@@ -261,7 +262,7 @@ function trendLabel(root,str,cx,cy,w,size,tint,bold){
 function buildTrend(){
  ObjC.import("QuartzCore");
  var t=trend,p=SIZE_PRESETS[state.sizeKey];
- t.w=state.panel?Math.round(state.panel.frame.size.width):p.width;
+ t.w=p.width+p.cell;
  t.h=376;t.sizeKey=state.sizeKey;
  t.plotX=12;t.plotW=t.w-24;t.plotH=40;
  if(t.win)t.win.orderOut($());
@@ -453,9 +454,9 @@ function refreshMeters() {
   try{logTrend(values);}catch(e){console.log("趋势更新失败 "+e);}
 }
 var SIZE_PRESETS = {
-  small: {width:222,height:54,cell:46,font:9.5,iconSize:16,badgeSize:42},
-  medium:{width:246,height:62,cell:52,font:10.5,iconSize:19,badgeSize:48},
-  large: {width:276,height:68,cell:60,font:11.5,iconSize:22,badgeSize:54}
+  small: {width:176,height:54,cell:46,font:9.5,iconSize:16,badgeSize:42},
+  medium:{width:194,height:62,cell:52,font:10.5,iconSize:19,badgeSize:48},
+  large: {width:216,height:68,cell:60,font:11.5,iconSize:22,badgeSize:54}
 };
 var DRAG_THRESHOLD = 8;
 
@@ -469,9 +470,6 @@ var state = {
   touchView: null,
   badgeBox: null,
   micImageView: null,
-  returnBox: null,
-  returnImageView: null,
-  returnPID: 0,
   keysImageView: null,
 
   statusItem: null,
@@ -567,6 +565,7 @@ function getEffectiveKeyShortLabel() {
 
 function loadPreferences() {
   var d = getDefaults();
+  loadExtras(d);
   var savedSize = ObjC.unwrap(d.stringForKey(DEFAULTS_PREFIX + "size"));
   if (savedSize && SIZE_PRESETS[savedSize]) {
     state.sizeKey = savedSize;
@@ -675,6 +674,133 @@ function openAccessibilitySettings() {
   $.NSWorkspace.sharedWorkspace.openURL(url);
 }
 
+function getLoginItemService() {
+  try {
+    if (typeof $.SMAppService === "undefined" || !$.SMAppService) return null;
+    var svc = $.SMAppService.mainAppService;
+    if (!svc || svc.isNil()) return null;
+    return svc;
+  } catch (e) {
+    return null;
+  }
+}
+
+function getLoginItemStatus() {
+  var svc = getLoginItemService();
+  if (!svc) return -1;
+  try {
+    return Number(svc.status);
+  } catch (e) {
+    return -1;
+  }
+}
+
+function openLoginItemsSettings() {
+  try {
+    if (typeof $.SMAppService !== "undefined" && $.SMAppService &&
+        $.SMAppService.respondsToSelector("openSystemSettingsLoginItems")) {
+      $.SMAppService.openSystemSettingsLoginItems;
+      return;
+    }
+  } catch (e) {}
+  var url = $.NSURL.URLWithString("x-apple.systempreferences:com.apple.LoginItems-Settings.extension");
+  $.NSWorkspace.sharedWorkspace.openURL(url);
+}
+
+function toggleLaunchAtLogin() {
+  var svc = getLoginItemService();
+  if (!svc) {
+    if (quickAlert(
+      "无法自动配置开机自启",
+      "当前系统不支持自动注册登录项，请前往「系统设置 → 通用 → 登录项与扩展」手动添加「触摸胶囊」。",
+      "打开系统设置",
+      "取消"
+    )) {
+      openLoginItemsSettings();
+    }
+    return;
+  }
+
+  var status = getLoginItemStatus();
+
+  if (status === 1) {
+    var unregErr = Ref();
+    var unregOk = false;
+    try {
+      unregOk = Boolean(svc.unregisterAndReturnError(unregErr));
+    } catch (e) {
+      unregOk = false;
+    }
+    refreshMenuStates();
+    if (!unregOk && getLoginItemStatus() === 1) {
+      var uMsg = (unregErr[0] && !unregErr[0].isNil())
+        ? ObjC.unwrap(unregErr[0].localizedDescription)
+        : "系统拒绝了取消登录项的请求。";
+      if (quickAlert(
+        "未能关闭开机自启",
+        uMsg + "\n\n你可以在「系统设置 → 通用 → 登录项与扩展」中手动移除「触摸胶囊」。",
+        "打开系统设置",
+        "好"
+      )) {
+        openLoginItemsSettings();
+      }
+    }
+    return;
+  }
+
+  if (status === 2) {
+    if (quickAlert(
+      "需要在系统设置中允许开机自启",
+      "「触摸胶囊」已加入登录项，但尚未获得系统允许。请点击「打开系统设置」，在「登录项与扩展」中允许「触摸胶囊」。",
+      "打开系统设置",
+      "稍后"
+    )) {
+      openLoginItemsSettings();
+    }
+    return;
+  }
+
+  var regErr = Ref();
+  var regOk = false;
+  try {
+    regOk = Boolean(svc.registerAndReturnError(regErr));
+  } catch (e) {
+    regOk = false;
+  }
+  var newStatus = getLoginItemStatus();
+  refreshMenuStates();
+
+  if (newStatus === 1) {
+    return;
+  }
+
+  if (newStatus === 2) {
+    if (quickAlert(
+      "需要在系统设置中允许开机自启",
+      "系统要求确认开机自启权限。请点击「打开系统设置」，在「登录项与扩展」中允许「触摸胶囊」。",
+      "打开系统设置",
+      "稍后"
+    )) {
+      openLoginItemsSettings();
+    }
+    return;
+  }
+
+  if (!regOk) {
+    var rMsg = (regErr[0] && !regErr[0].isNil())
+      ? ObjC.unwrap(regErr[0].localizedDescription)
+      : "请确认应用位于「应用程序」文件夹中，并在「系统设置 → 通用 → 登录项与扩展」中允许开机启动。";
+    if (quickAlert(
+      "未能开启开机自启",
+      rMsg + "\n\n你也可以打开系统设置手动添加或允许「触摸胶囊」。",
+      "打开系统设置",
+      "好"
+    )) {
+      openLoginItemsSettings();
+    }
+  }
+}
+
 // Post authentic HID keyboard event (let macOS HID translate modifier flags natively)
 function postShortcutKey(keyCode, isDown) {
   try {
@@ -757,14 +883,13 @@ function updateVisualState() {
   var symbol = recording ? "stop.fill" : "mic.fill";
   state.micImageView.setImage(makeSymbolImage(symbol, recording ? p.iconSize-3 : p.iconSize, $.NSColor.whiteColor));
   state.keysBox.setFillColor(state.isCapturing?color(.10,.66,.46,1):pad.window&&pad.window.isVisible?color(.17,.38,.87,1):color(1,1,1,.115));
-  state.returnImageView.setImage(makeSymbolImage("return",p.iconSize,$.NSColor.whiteColor));
-  state.keysImageView.setImage(makeSymbolImage(state.isCapturing?"camera.fill":"square.grid.2x2.fill",p.iconSize-2,$.NSColor.whiteColor));
+  state.keysImageView.setImage(makeSymbolImage(state.isCapturing?"camera.fill":"circle.grid.2x2.fill",p.iconSize-2,$.NSColor.whiteColor));
 
 }
 
 function layoutSubviews(){
  var p=SIZE_PRESETS[state.sizeKey],w=p.width,h=p.height,d=p.badgeSize;
- var whole=$.NSMakeRect(0,0,w,h),start=w-3*p.cell-4;
+ var whole=$.NSMakeRect(0,0,w,h),start=buttonStart(p);
  state.rootView.setFrame(whole);state.bgBox.setFrame(whole);
  state.bgBox.setCornerRadius(Math.round(h*0.38));state.touchView.setFrame(whole);
  var inset=(h-d)/2;
@@ -773,16 +898,17 @@ function layoutSubviews(){
    var line=Math.ceil(p.font+4);
    l.setFrame($.NSMakeRect(11,Math.round(h/2+(1.5-i)*(p.font+2)-line/2),start-10,line));
  });
- [state.badgeBox,state.returnBox,state.keysBox].forEach(function(b,i){
+ [state.badgeBox,state.keysBox].forEach(function(b,i){
    var r=$.NSMakeRect(start+(i+0.5)*p.cell-d/2,inset,d,d);
    b.setFrame(r);b.setCornerRadius(d/2);
-   [state.micImageView,state.returnImageView,state.keysImageView][i].setFrame(r);
+   [state.micImageView,state.keysImageView][i].setFrame(r);
  });
  updateVisualState();
 }
+function buttonStart(p){return p.width-2*p.cell-4;}
 function zone(x,p,y){
- var left=p.width-3*p.cell-4;
- return x<left?"stats":x<left+p.cell?"voice":x<left+2*p.cell?"return":"keys";
+ var left=buttonStart(p);
+ return x<left?"stats":x<left+p.cell?"voice":"keys";
 }
 function moveGesture(cur) {
   var dx = cur.x-state.dragStartMouse.x, dy = cur.y-state.dragStartMouse.y;
@@ -1224,7 +1350,609 @@ function glidePath(){
  }
  return "";
 }
+// Directions run clockwise from north in AppKit screen coordinates.
+// The press anchors the popup. Hit testing follows the displayed window.
+var wheelDefaults=[
+  edits[1], ["重做",6,0x120000,"arrow.uturn.forward"],
+  edits[10], ["换行",36,0x20000,"arrow.turn.down.left"],
+  edits[2], ["Esc",53,0,"escape"],
+  ["撤销",6,0x100000,"arrow.uturn.backward"], ["全选",0,0x100000,"character.textbox"],
+  ["分体键盘","keyboard",0,"keyboard"], ["截屏","shot",0,"camera"],
+  ["回车",36,0,"return"], ["退格",51,0,"delete.left"],
+  ["空格",49,0,"space"], ["剪切",7,0x100000,"scissors"],
+  ["切输入法",49,0x40000,"globe"], ["查找",3,0x100000,"magnifyingglass"]
+];
+var forwardDelete=["前删",117,0,"delete.forward"];
+var commands=wheelDefaults.concat([
+  ["系统键盘","system",0,"keyboard"],["保存",1,0x100000,"square.and.arrow.down"],["新标签",17,0x100000,"plus.square"],
+  ["左移",123,0,"arrow.left"],["右移",124,0,"arrow.right"],
+  ["上移",126,0,"arrow.up"],["下移",125,0,"arrow.down"],
+  ["行首",123,0x100000,"arrow.left.to.line"],["行尾",124,0x100000,"arrow.right.to.line"],
+  forwardDelete,["停用","none",0,"minus.circle"]
+]);
+// Preserve numeric command IDs and the first 16 slot IDs across upgrades.
+var extraOuter=[
+  ["触摸板","track",0,"cursorarrow"],edits[5],forwardDelete,["⌃Q",12,0x40000,"control"],
+  ["摇杆","stick",0,"move.3d"],["选字","select",0,"selection.pin.in.out"],
+  ["⌘Q退出","quit",0,"power"],["填入密码","fill",0,"key"]
+];
+var defaultCommandIDs=wheelDefaults.map(function(a,i){return i;});
+extraOuter.forEach(function(a){
+  if(commands.indexOf(a)<0)commands.push(a);
+  defaultCommandIDs.push(commands.indexOf(a));
+  wheelDefaults.push(a);
+});
+function wheelStep(i){return i<16?(i%8)*2:(i-16)*2+1;}
+function outerSlot(step){return (step%2?16:8)+Math.floor(step/2);}
+var keyCodes={a:0,s:1,d:2,f:3,h:4,g:5,z:6,x:7,c:8,v:9,b:11,q:12,w:13,e:14,r:15,y:16,t:17,
+  1:18,2:19,3:20,4:21,6:22,5:23,"=":24,9:25,7:26,"-":27,8:28,0:29,"]":30,o:31,u:32,
+  "[":33,i:34,p:35,l:37,j:38,"'":39,k:40,";":41,"\\":42,",":43,"/":44,n:45,m:46,".":47,"`":50,
+  Return:36,Tab:48,Space:49,Delete:51,Esc:53,Left:123,Right:124,Down:125,Up:126};
+var wheelActions=wheelDefaults.slice();
+var wheel={gesture:null,win:null,buttons:[],choice:null,bindings:{},menus:[]};
+var fade={enabled:true,last:Date.now(),dim:false};
+function setDim(on){
+  if(!state.panel || fade.dim===on)return;
+  fade.dim=on;
+  state.panel.animator.setAlphaValue(on ? .42 : 1);
+}
+function wakePill(){fade.last=Date.now();setDim(false);}
+function idleTick(){
+  if(!fade.enabled || state.dragStartMouse || state.isVoiceActive || state.isCapturing ||
+     board.visible || (pad.window && pad.window.isVisible) || (trend.win && trend.win.isVisible)){
+    wakePill();return;
+  }
+  setDim(Date.now()-fade.last>=10000);
+}
+function resolveBinding(b,index){
+  if(typeof b==="number" && commands[b])return commands[b];
+  if(b && b.type==="key" && Object.prototype.hasOwnProperty.call(keyCodes,b.key) &&
+     Number.isInteger(b.mods) && b.mods>=0 && b.mods<=15){
+    var title=["⌘","⇧","⌥","⌃"].map(function(m,i){return b.mods&(1<<i)?m:"";}).join("")+b.key.toUpperCase();
+    var flags=(b.mods&1?0x100000:0)|(b.mods&2?0x20000:0)|(b.mods&4?0x80000:0)|(b.mods&8?0x40000:0);
+    return [title,keyCodes[b.key],flags,"command"];
+  }
+  if(b && b.type==="app" && typeof b.path==="string" && /^\/.*\.app$/.test(b.path))
+    return [b.path.split("/").pop().slice(0,-4),"app",0,"app",b.path];
+  return wheelDefaults[index];
+}
+function loadExtras(d){
+  fade.enabled=!d.boolForKey(DEFAULTS_PREFIX+"noFade");
+  board.split=!d.boolForKey(DEFAULTS_PREFIX+"joined");
+  try{
+    var obj=JSON.parse(ObjC.unwrap(d.stringForKey(DEFAULTS_PREFIX+"wheelSlots")));
+    if(obj && typeof obj==="object" && !Array.isArray(obj))wheel.bindings=obj;
+  }catch(e){}
+  wheelActions=wheelDefaults.map(function(a,i){return resolveBinding(wheel.bindings[i],i);});
+}
+function bindSlot(index,b){
+  if(index===-1)wheel.bindings={};else wheel.bindings[index]=b;
+  getDefaults().setObjectForKey(JSON.stringify(wheel.bindings),DEFAULTS_PREFIX+"wheelSlots");
+  loadExtras(getDefaults());
+  closeWheel();wheel.win=null;wheel.choice=null;
+  refreshBindings();
+}
+function chooseKey(index){
+  var a=$.NSAlert.alloc.init;
+  a.setMessageText("自定义组合键");
+  a.setInformativeText("选择主键和修饰键。松开轮盘时发送一次。");
+  a.addButtonWithTitle("保存");a.addButtonWithTitle("取消");
+  var root=$.NSView.alloc.initWithFrame($.NSMakeRect(0,0,300,86));
+  var picker=$.NSPopUpButton.alloc.initWithFramePullsDown($.NSMakeRect(0,48,300,32),false);
+  var keys=Object.keys(keyCodes);
+  keys.forEach(function(k){picker.addItemWithTitle(k.length===1?k.toUpperCase():k);});
+  var old=wheel.bindings[index]||{};
+  picker.selectItemAtIndex(Math.max(0,keys.indexOf(old.key)));
+  root.addSubview(picker);
+  var checks=["⌘","⇧","⌥","⌃"].map(function(label,i){
+    var btn=$.NSButton.alloc.initWithFrame($.NSMakeRect(i*74,4,70,36));
+    btn.setButtonType(3);btn.setTitle(label);btn.setState((old.mods||0)&(1<<i)?1:0);
+    root.addSubview(btn);return btn;
+  });
+  a.setAccessoryView(root);$.NSApplication.sharedApplication.activateIgnoringOtherApps(true);
+  if(Number(a.runModal)!==1000)return;
+  var mods=0;checks.forEach(function(b,i){if(Number(b.state)===1)mods|=1<<i;});
+  bindSlot(index,{type:"key",key:keys[Number(picker.indexOfSelectedItem)],mods:mods});
+}
+function chooseApp(index){
+  var p=$.NSOpenPanel.openPanel;
+  p.setAllowedFileTypes($(["app"]));p.setCanChooseDirectories(false);p.setAllowsMultipleSelection(false);
+  p.setDirectoryURL($.NSURL.fileURLWithPath("/Applications"));
+  $.NSApplication.sharedApplication.activateIgnoringOtherApps(true);
+  if(Number(p.runModal)===1)bindSlot(index,{type:"app",path:ObjC.unwrap(p.URL.path)});
+}
+function refreshBindings(){
+  wheel.menus.forEach(function(m,i){
+    var direction=i>=16?["上偏右","右偏上","右偏下","下偏右","下偏左","左偏下","左偏上","上偏左"][i-16]:["↑ 上","↗ 右上","→ 右","↘ 右下","↓ 下","↙ 左下","← 左","↖ 左上"][i%8];
+    m.item.setTitle(direction+"    "+wheelActions[i][0]);
+    m.options.forEach(function(item,j){
+      var b=wheel.bindings[i],selected=b==null?defaultCommandIDs[i]:typeof b==="number"?b:b.type==="key"?90:91;
+      item.setState(Number(item.tag)%100===selected?1:0);
+    });
+  });
+}
+function buildBindings(parent){
+  function entry(menu,title,tag){
+    var item=$.NSMenuItem.alloc.initWithTitleActionKeyEquivalent(title,tag==null?"":"bindWheel:","");
+    if(tag!=null){item.setTarget(state.actionHandler);item.setTag(tag);}
+    menu.addItem(item);return item;
+  }
+  var top=$.NSMenu.alloc.initWithTitle("轮盘动作");parent.setSubmenu(top);
+  ["内圈 · 短滑","外圈 · 长滑"].forEach(function(title,ring){
+    var group=$.NSMenu.alloc.initWithTitle(title);
+    entry(top,title).setSubmenu(group);
+    for(var step=0;step<(ring?16:8);step++){
+      var i=ring?outerSlot(step):step;
+      var sub=$.NSMenu.alloc.initWithTitle("选择动作"),item=entry(group,"方向 "+i);
+      item.setSubmenu(sub);
+      var options=[entry(sub,"自定义组合键…",100*i+90),entry(sub,"打开应用…",100*i+91)];
+      sub.addItem($.NSMenuItem.separatorItem);
+      commands.forEach(function(a,j){options.push(entry(sub,a[0],100*i+j));});
+      wheel.menus[i]={item:item,options:options};
+    }
+  });
+  top.addItem($.NSMenuItem.separatorItem);entry(top,"恢复默认轮盘…",-1);
+  refreshBindings();
+}
+function shortName(s,n){return s.length>n?s.slice(0,n-1)+"…":s;}
+function wheelChoice(dx,dy,last){
+  var r=Math.sqrt(dx*dx+dy*dy);
+  if(r<24 || r>212)return -1;
+  var outer=r>(last<0?114:last>=8?106:122);
+  var count=outer?16:8,angle=Math.atan2(dx,dy)*count/(2*Math.PI);
+  var sector=(Math.round(angle)+count)%count;
+  if(last>=0 && (last>=8)===outer){
+    var prev=outer?wheelStep(last):last;
+    if(Math.abs((angle-prev+2.5*count)%count-count/2)<.58)return last;
+  }
+  return outer?outerSlot(sector):sector;
+
+}
+function wheelMode(distance,elapsed){
+  if(distance<DRAG_THRESHOLD)return "pending";
+  return elapsed>=500?"move":"wheel";
+}
+function buildWheel(){
+  var frame=$.NSMakeRect(0,0,366,366);
+  var w=$.DoubaoFloatingPanel.alloc.initWithContentRectStyleMaskBackingDefer(frame,128,$.NSBackingStoreBuffered,false);
+  w.setFloatingPanel(true);w.setHidesOnDeactivate(false);w.setIgnoresMouseEvents(true);
+  w.setOpaque(false);w.setBackgroundColor($.NSColor.clearColor);w.setHasShadow(true);
+  w.setLevel($.NSStatusWindowLevel);w.setCollectionBehavior(1|16|256);
+  var root=$.NSView.alloc.initWithFrame(frame);
+  var bg=rectBox(root,frame,183,color(.065,.083,.133,.97));
+  bg.setBorderType($.NSLineBorder);bg.setBorderWidth(1);bg.setBorderColor(color(1,1,1,.22));
+  wheel.hitAreas=[];
+  wheel.buttons=wheelActions.map(function(a,i){
+    var radius=i<8?83:148,angle=wheelStep(i)*Math.PI/8;
+    var x=183+radius*Math.sin(angle),y=183+radius*Math.cos(angle);
+    var size=52;
+    wheel.hitAreas.push({x:x-183,y:y-183,r:size/2});
+    var b=rectBox(root,$.NSMakeRect(x-size/2,y-size/2,size,size),size/2,color(1,1,1,.09));
+    glyph(root,a[3],x,y+8,17,a[1]==="quit"?color(1,.38,.38,1):$.NSColor.whiteColor,a[0]);
+    trendLabel(root,a===edits[5]?"⌃↩":shortName(a[0],4),x,y-11,52,11,$.NSColor.whiteColor,true);
+    return b;
+  });
+  wheel.title=trendLabel(root,"取消",183,193,94,16,$.NSColor.whiteColor,true);
+  wheel.hint=trendLabel(root,"向外滑动",183,171,96,11,color(.70,.79,.96,1),false);
+  w.setContentView(root);wheel.win=w;
+}
+function wheelDeleteAction(a){
+  return a && (a[1]===51 || a[1]===117) && a[2]===0;
+}
+function stopWheelDelete(g){
+  if(g && g.deleteTimer){g.deleteTimer.invalidate;g.deleteTimer=null;}
+}
+function cancelWheelGesture(g){
+  stopWheelDelete(g);
+  g.mode="cancel";
+  if(wheel.win)wheel.win.orderOut($());
+}
+function armWheelDelete(g){
+  g.upCount=releaseCount();
+  g.deleteTimer=$.NSTimer.timerWithTimeIntervalTargetSelectorUserInfoRepeats(
+    .095,state.actionHandler,"onWheelDelete:",$(),true);
+  g.deleteTimer.setFireDate($.NSDate.dateWithTimeIntervalSinceNow(.38));
+  $.NSRunLoop.mainRunLoop.addTimerForMode(g.deleteTimer,$.NSRunLoopCommonModes);
+}
+function tickWheelDelete(timer){
+  var g=wheel.gesture;
+  if(!g || !g.deleteTimer || !g.deleteTimer.isEqual(timer)){timer.invalidate;return;}
+  var up=releaseCount(),a=wheelActions[g.index];
+  if(g.mode!=="wheel" || !wheelDeleteAction(a) || !wheel.win.isVisible ||
+     !wheelAllowed() || g.pid<=1 || g.pid!==frontPID() || Date.now()-g.since>=12000 ||
+     (up!==null && g.upCount!==null && up!==g.upCount) || !contactIsDown()){
+    cancelWheelGesture(g);return;
+  }
+  if(!checkAccessibility(false)){stopWheelDelete(g);return;}
+  if(!g.repeated){
+    g.repeated=true;
+    wheel.buttons[g.index].setFillColor(color(.88,.23,.24,1));
+    wheel.hintText="连续删除 · 松开停";
+    wheel.hint.setStringValue(wheel.hintText);
+  }
+  sendWheelKey(g.pid,a);
+}
+function displayedWheelChoice(dx,dy,last){
+  // A direct hit wins even in the hysteresis band between adjacent sectors.
+  for(var i=0;i<wheel.hitAreas.length;i++){
+    var b=wheel.hitAreas[i],x=dx-b.x,y=dy-b.y;
+    if(x*x+y*y<=b.r*b.r)return i;
+  }
+  return wheelChoice(dx,dy,last);
+}
+function previewWheel(g,point){
+  if(!wheel.win)buildWheel();
+  if(!wheel.win.isVisible){
+    var v=state.panel.screen.visibleFrame;
+    var x=Math.max(v.origin.x+6,Math.min(g.x-183,v.origin.x+v.size.width-372));
+    var y=Math.max(v.origin.y+6,Math.min(g.y-183,v.origin.y+v.size.height-372));
+    wheel.win.setFrameOrigin($.NSMakePoint(x,y));
+    wheel.win.orderFrontRegardless;
+  }
+  var frame=wheel.win.frame;
+  var dx=point.x-frame.origin.x-frame.size.width/2;
+  var dy=point.y-frame.origin.y-frame.size.height/2;
+  var next=displayedWheelChoice(dx,dy,g.index);
+  if(next!==g.index){
+    stopWheelDelete(g);
+    // Once a repeat has fired, sliding off must not commit a neighbouring action.
+    if(g.repeated){cancelWheelGesture(g);return;}
+    g.since=Date.now();
+    if(g===wheel.gesture && wheelDeleteAction(wheelActions[next]))armWheelDelete(g);
+  }
+  g.index=next;
+  var hint=g.index<0?(dx*dx+dy*dy>212*212?"已超出范围":"向外滑动"):(wheelActions[g.index][1]==="none"?"已停用":(g.index<8?"内圈":"外圈")+" · 松开执行");
+  if(wheelDeleteAction(wheelActions[g.index]))hint=g.repeated?"连续删除 · 松开停":"停留可连续删除";
+  if(g.index>=0 && wheelActions[g.index][1]==="quit")hint="停留 0.5 秒松开";
+  if(wheel.choice===g.index && wheel.hintText===hint)return;
+  if(wheel.choice>=0 && wheel.choice!==null)wheel.buttons[wheel.choice].setFillColor(color(1,1,1,.09));
+  if(g.index>=0)wheel.buttons[g.index].setFillColor(g.index<8?color(.16,.40,.96,1):color(.015,.52,.44,1));
+  wheel.title.setStringValue(g.index<0?"取消":(wheelActions[g.index]===edits[5]?"⌃ 回车":shortName(wheelActions[g.index][0],5)));
+  wheel.hint.setStringValue(hint);
+  wheel.choice=g.index;wheel.hintText=hint;
+}
+function closeWheel(){
+  stopWheelDelete(wheel.gesture);
+  wheel.gesture=null;
+  if(wheel.win && wheel.win.isVisible)wheel.win.orderOut($());
+}
+function updateGesture(cur,time){
+  var g=wheel.gesture;
+  if(!g){moveGesture(cur);return;}
+  var dx=cur.x-g.x,dy=cur.y-g.y;
+  if(g.mode==="pending")g.mode=wheelMode(Math.sqrt(dx*dx+dy*dy),time-g.time);
+  if(g.mode==="move"){moveGesture(cur);return;}
+  if(g.mode==="wheel"){
+    if(g.pid!==frontPID()){cancelWheelGesture(g);return;}
+    previewWheel(g,cur);
+  }
+}
+function wheelAllowed(){
+  return !state.isVoiceActive && !state.isCapturing && !temporaryPaste && !pad.list;
+}
+function commitWheel(g){
+  if(g.repeated || g.mode!=="wheel" || g.index<0 || !wheelAllowed() || g.pid<=1 || g.pid!==frontPID())return;
+  var a=wheelActions[g.index];
+  if(a[1]==="keyboard"){openSplitBoard();return;}
+  if(a[1]==="shot"){triggerScreenshot();return;}
+  if(a[1]==="none" || (a[1]==="quit" && !(Date.now()-g.since>=500)))return;
+  if(!checkAccessibility(false)){checkAccessibility(true);openAccessibilitySettings();return;}
+  if(a[1]==="system"){showSystemKeyboard();return;}
+  if(a[1]==="quit"){quitFront(g.pid);return;}
+  if(a[1]==="stick" || a[1]==="select"){
+    showStick(g.pid,a[1]==="select");return;
+  }
+  if(a[1]==="track" || a[1]==="fill"){
+    hidePad();showShortcuts();
+    if(frontPID()!==g.pid || !pad.window || !pad.window.isVisible){hidePad();return;}
+    if(a[1]==="track")openTrack();
+    if(a[1]==="fill")fillOnce(g.pid);
+    return;
+  }
+
+  if(a[1]==="app"){
+    if(!$.NSFileManager.defaultManager.fileExistsAtPath(a[4]) ||
+       !$.NSWorkspace.sharedWorkspace.openURL($.NSURL.fileURLWithPath(a[4])))
+      quickAlert("无法打开应用","请重新选择轮盘绑定的应用。");
+    return;
+  }
+  if(typeof a[1]!=="number")return;
+  sendWheelKey(g.pid,a);
+}
+function sendWheelKey(pid,a){
+  var pair=editEvents(a);
+  if(!pair || pid!==frontPID())return;
+  try{$.CGEventPostToPid(pid,pair[0]);}
+  finally{$.CGEventPostToPid(pid,pair[1]);}
+}
+
+// Separate nonactivating panels leave the document touchable in the middle.
+var board={visible:false,split:true,panels:[],shift:false,cmd:false,press:null};
+function currentBoardGeometry(){
+  var screen=state.panel.screen;
+  var dock=getDefaults().persistentDomainForName("com.apple.dock");
+  var size=64,edge="bottom";
+  if(dock && !dock.isNil()){
+    size=Number(ObjC.unwrap(dock.objectForKey("tilesize")))||64;
+    edge=ObjC.unwrap(dock.objectForKey("orientation"))||edge;
+  }
+  // A hidden Dock does not reduce visibleFrame. Reserve the icon plus
+  // shelf padding and the screen margin, without doubling a visible Dock.
+  return boardGeometry(screen.visibleFrame,board.split,screen.frame,edge==="bottom"?size+20:0);
+}
+function boardGeometry(v,split,full,dockHeight){
+  full=full||v;
+  var w=v.size.width,margin=8;
+  var bottom=v.origin.y-full.origin.y;
+  var inset=bottom>4?bottom:Math.max(bottom,dockHeight||0);
+  var y=full.origin.y+inset+margin,h=v.origin.y+v.size.height-y;
+  // Scale the horizontal geometry only. Rotation must not change split mode.
+  var gap=split;
+  var base=Math.floor(Math.min(414,(w-2*margin)/2));
+  var half=Math.round(base*.8);
+  var row=Math.floor(Math.min(60,(h-60)/7,base/5.6));
+  var left=v.origin.x+(gap?margin:Math.floor(w/2)-half);
+  return {half:half,row:row,h:row*5+16,x:left,
+    right:gap?v.origin.x+w-half-margin:left+half,y:y,gap:gap};
+}
+var boardRows=[
+  ["1 2 3 4 5","6 7 8 9 0"],
+  ["q w e r t","y u i o p"],
+  ["a s d f g","h j k l ;"],
+  ["⇧ z x c v","b n m . ⌫"],
+  ["中/英 ⌘ 空格 ,","/ 空格 ↩ 收起"]
+];
+var specialCodes={"中/英":49,"空格":49,"⌫":51,"↩":36};
+function boardPaint(){
+  board.panels.forEach(function(p){
+    p.keys.forEach(function(k){
+      var active=(k.name==="⇧" && board.shift)||(k.name==="⌘" && board.cmd)|| (board.press && board.press.key===k);
+      if(k.active!==!!active){k.box.setFillColor(active?color(.16,.4,.96,1):k.fill);k.active=!!active;}
+      var label=k.name;
+      if(k.name==="空格" && board.press && board.press.key===k && board.press.cursor)label="↔  光标  ↕";
+      else if(board.shift){
+        var pos="1234567890;,./".indexOf(label);
+        label=pos>=0?'!@#$%^&*():<>?'[pos]:label.toUpperCase();
+      }
+      if(k.text!==label){k.label.setStringValue(label);k.text=label;}
+    });
+  });
+}
+function makeHalf(g,side){
+  var rect=$.NSMakeRect(0,0,g.half,g.h);
+  var w=$.DoubaoFloatingPanel.alloc.initWithContentRectStyleMaskBackingDefer(rect,128,$.NSBackingStoreBuffered,false);
+  w.setFloatingPanel(true);w.setBecomesKeyOnlyIfNeeded(true);w.setHidesOnDeactivate(false);
+  w.setOpaque(false);w.setBackgroundColor(color(0,0,0,.005));w.setHasShadow(true);
+  w.setLevel($.NSStatusWindowLevel);w.setCollectionBehavior(1|16|256);
+  var root=$.NSView.alloc.initWithFrame(rect),keys=[];
+  var bg=rectBox(root,rect,20,color(.066,.084,.13,.98));
+  bg.setBorderType($.NSLineBorder);bg.setBorderColor(color(1,1,1,.19));bg.setBorderWidth(1);
+  var inset=6.4,padding=2.4;
+  boardRows.forEach(function(pair,r){
+    var names=pair[side].split(" "),unit=(g.half-2*inset)/5,x=inset,y=g.h-8-(r+1)*g.row;
+    names.forEach(function(name){
+      var width=unit*(name==="空格"?2:1);
+      var fill=name==="↩"?color(.13,.33,.76,1):name.length>1||"⌘⇧⌫".indexOf(name)>=0?color(.14,.19,.28,1):color(.23,.27,.36,1);
+      var box=rectBox(root,$.NSMakeRect(x+padding,y+3,width-2*padding,g.row-6),10,fill);
+      var label=trendLabel(root,name,x+width/2,y+g.row/2,width-2*padding,name.length>1?14:20,$.NSColor.whiteColor,false);
+      keys.push({name:name,box:box,label:label,fill:fill,x:x,y:y,w:width,h:g.row});
+      x+=width;
+    });
+  });
+  var view=$.PillKeyboardView.alloc.initWithFrame(rect);
+  root.addSubview(view);w.setContentView(root);
+  w.setFrameOrigin($.NSMakePoint(side?g.right:g.x,g.y));
+  return {win:w,keys:keys};
+}
+function closeBoard(){
+  endBoardPress();board.visible=false;board.shift=board.cmd=false;
+  board.panels.forEach(function(p){p.win.orderOut($());});
+  if(board.origin && state.panel){
+    state.panel.setFrameOrigin(board.origin);board.origin=null;
+  }
+}
+function layoutBoard(){
+  var g=currentBoardGeometry(),signature=JSON.stringify(g);
+  if(board.signature!==signature){
+    endBoardPress();
+    board.panels.forEach(function(p){p.win.orderOut($());});
+    board.panels=[makeHalf(g,0),makeHalf(g,1)];board.signature=signature;
+  }
+  var f=state.panel.frame;
+  if(f.origin.y<g.y+g.h+8){
+    if(!board.origin)board.origin=f.origin;
+    state.panel.setFrameOrigin($.NSMakePoint(f.origin.x,g.y+g.h+8));
+  }
+  boardPaint();
+  board.panels.forEach(function(p,i){
+    p.win.setFrameOrigin($.NSMakePoint(i?g.right:g.x,g.y));
+    p.win.orderFrontRegardless;
+  });
+}
 function showKeyboard(){
+  wakePill();
+  if(board.visible){closeBoard();return;}
+  if(!wheelAllowed())return;
+  if(!checkAccessibility(false)){checkAccessibility(true);openAccessibilitySettings();return;}
+  hidePad();board.visible=true;
+  try{layoutBoard();}catch(e){closeBoard();quickAlert("无法打开键盘",String(e));}
+}
+function sendToEditor(pid,code,flags){
+  if(pid<=1 || !wheelAllowed() || pid!==frontPID())return false;
+  var pair=editEvents(["",code,flags]);
+  if(!pair)return false;
+  try{$.CGEventPost($.kCGSessionEventTap,pair[0]);}
+  finally{$.CGEventPost($.kCGSessionEventTap,pair[1]);}
+  return true;
+}
+function pressBoardKey(name,pid){
+  if(name==="收起"){closeBoard();return;}
+  if(name==="⇧"){board.shift=!board.shift;return;}
+  if(name==="⌘"){board.cmd=!board.cmd;return;}
+  var code=name in specialCodes?specialCodes[name]:keyCodes[name];
+  var flags=name==="中/英"?0x40000:(board.shift?0x20000:0)|(board.cmd?0x100000:0);
+  board.shift=board.cmd=false;
+  if(code!==undefined)sendToEditor(pid,code,flags);
+}
+function boardHit(side,pt){
+  var keys=board.panels[side].keys;
+  for(var i=0;i<keys.length;i++){
+    var k=keys[i];
+    if(pt.x>=k.x && pt.x<k.x+k.w && pt.y>=k.y && pt.y<k.y+k.h)return k;
+  }
+  return null;
+}
+function cursorSteps(p,pt,time){
+  var dx=pt.x-p.x,dy=pt.y-p.y;
+  if(!p.cursor){
+    if(time-p.time<340 || Math.max(Math.abs(dx),Math.abs(dy))<9)return [];
+    p.cursor=true;
+  }
+  var horizontal=Math.abs(dx)/14>=Math.abs(dy)/24;
+  var steps=Math.trunc(horizontal?dx/14:dy/24);
+  if(!steps)return [];
+  var key=horizontal?(steps>0?124:123):(steps>0?126:125);
+  if(horizontal){p.x+=steps*14;p.y=pt.y;}else{p.y+=steps*24;p.x=pt.x;}
+  return Array(Math.min(Math.abs(steps),12)).fill(key);
+}
+function endBoardPress(){
+  var p=board.press;
+  board.press=null;
+  if(p && p.timer){p.timer.invalidate;p.timer=null;}
+}
+function startBoardDelete(p){
+  // Modified backspace (especially Command-Delete) must remain single-shot.
+  if(!p || p.key.name!=="⌫" || board.cmd || board.shift)return;
+  p.started=padClock();
+  p.upCount=releaseCount();
+  p.timer=$.NSTimer.timerWithTimeIntervalTargetSelectorUserInfoRepeats(
+    .095,state.actionHandler,"onBoardDelete:",$(),true);
+  p.timer.setFireDate($.NSDate.dateWithTimeIntervalSinceNow(.38));
+  $.NSRunLoop.mainRunLoop.addTimerForMode(p.timer,$.NSRunLoopCommonModes);
+}
+function tickBoardDelete(timer){
+  var p=board.press;
+  if(!p || !p.timer || !p.timer.isEqual(timer)){timer.invalidate;return;}
+  var up=releaseCount();
+  if(!board.visible || !board.panels[p.side].win.isVisible || !wheelAllowed() ||
+     p.pid!==frontPID() || padClock()-p.started>=12000 ||
+     (up!==null && p.upCount!==null && up!==p.upCount)){
+    endBoardPress();boardPaint();return;
+  }
+  if(!contactIsDown()){
+    timer.invalidate;p.timer=null;
+    if(p.repeated){endBoardPress();boardPaint();}
+    return;
+  }
+  p.repeated=true;
+  if(!sendToEditor(p.pid,specialCodes["⌫"],0)){endBoardPress();boardPaint();}
+}
+function boardDrag(pt,time){
+  var p=board.press;if(!p)return;
+  if(p.pid!==frontPID() || (p.key.name==="⌫" && boardHit(p.side,pt)!==p.key)){endBoardPress();boardPaint();return;}
+  if(p.key.name!=="空格")return;
+  var was=p.cursor;
+  var steps=cursorSteps(p,pt,time);
+  if(was!==p.cursor){board.shift=board.cmd=false;boardPaint();}
+  steps.forEach(function(code){sendToEditor(p.pid,code,0);});
+}
+function registerBoard(){
+  ObjC.registerSubclass({name:"PillKeyboardView",superclass:"NSView",methods:{
+    "acceptsFirstMouse:":function(e){return true;},
+    "mouseDown:":function(e){
+      wakePill();
+      var pt=this.convertPointFromView(e.locationInWindow,$()),side=boardSide(this);
+      var key=boardHit(side,pt),pid=frontPID();
+      if(board.modPID!==pid){board.shift=board.cmd=false;board.modPID=pid;}
+      endBoardPress();
+      board.press=key?{key:key,pid:pid,side:side,x:pt.x,y:pt.y,time:Number(e.timestamp)*1000,cursor:false}:null;
+      startBoardDelete(board.press);
+      boardPaint();
+    },
+    "mouseDragged:":function(e){
+      boardDrag(this.convertPointFromView(e.locationInWindow,$()),Number(e.timestamp)*1000);
+    },
+    "mouseUp:":function(e){
+      var pt=this.convertPointFromView(e.locationInWindow,$());
+      boardDrag(pt,Number(e.timestamp)*1000);
+      var p=board.press;endBoardPress();
+      if(p && !p.repeated && !p.cursor && p.side===boardSide(this) && p.key===boardHit(p.side,pt) && p.pid===frontPID())
+        pressBoardKey(p.key.name,p.pid);
+      if(board.visible)boardPaint();
+    }
+  }});
+}
+
+function boardSide(view){
+  return Number(view.window.windowNumber)===Number(board.panels[0].win.windowNumber)?0:1;
+}
+// SplitBoard owns its own PostEvent permission and stays installed across pill upgrades.
+function launchSplitBoard(){
+  var path="/Applications/分体键盘.app";
+  var bundle=$.NSBundle.bundleWithPath(path);
+  if(!bundle || bundle.isNil() || ObjC.unwrap(bundle.bundleIdentifier)!=="local.unixnu.SplitBoard" ||
+     !$.NSFileManager.defaultManager.isExecutableFileAtPath(bundle.executablePath))return false;
+  // Launch Services delivers reopen to a hidden instance. Keep the editor active.
+  var task=$.NSTask.alloc.init;
+  task.setLaunchPath("/usr/bin/open");
+  task.setArguments($(["-g",path]));
+  task.launch;
+  task.waitUntilExit;
+  return Number(task.terminationStatus)===0;
+}
+// The keyboard can also hide itself. Check its two panels on every tap.
+function hasBoardPanels(rows,pid){
+  var panels=rows.filter(function(w){
+    return Number(w.kCGWindowOwnerPID)===pid && Number(w.kCGWindowLayer)===Number($.NSStatusWindowLevel);
+  });
+  return panels.some(function(w,i){
+    var a=w.kCGWindowBounds;
+    return panels.slice(i+1).some(function(other){
+      var b=other.kCGWindowBounds;
+      return a.Y===b.Y && a.X!==b.X && a.Width===b.Width && a.Height===b.Height;
+    });
+  });
+}
+// Launch Services can report the Data volume path for the same installed bundle.
+function sameBundleFile(a,b){
+  var ref=a.fileReferenceURL;
+  return !ref.isNil() && ref.isEqual(b.fileReferenceURL);
+}
+function visibleSplitBoard(){
+  var apps=$.NSRunningApplication.runningApplicationsWithBundleIdentifier("local.unixnu.SplitBoard");
+  if(!Number(apps.count))return null;
+  var rows=ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo(1,0)));
+  for(var i=0;i<Number(apps.count);i++){
+    var app=apps.objectAtIndex(i);
+    if(sameBundleFile(app.bundleURL,$.NSURL.fileURLWithPath("/Applications/分体键盘.app")) &&
+       hasBoardPanels(rows,Number(app.processIdentifier)))return app;
+  }
+  return null;
+}
+function toggleSplitBoard(){
+  // The installed accessory app only supports reopen and quit, and rejects hide.
+  var app=visibleSplitBoard();
+  if(!app)return launchSplitBoard();
+  if(!app.terminate)quickAlert("无法收起分体键盘","请点键盘上的「收起」。","好","取消");
+  return true;
+}
+function openSplitBoard(){
+  if(!wheelAllowed())return;
+  hidePad();
+  try{if(toggleSplitBoard())return;}catch(e){}
+  if(quickAlert("无法打开分体键盘","请检查「应用程序」中的分体键盘。也可以临时使用胶囊内置键盘。","使用内置键盘","取消"))showKeyboard();
+}
+function showSystemKeyboard(){
+  if(!wheelAllowed())return;
+  hidePad();
+  try{
+    var path=ObjC.unwrap($.NSBundle.mainBundle.builtInPlugInsPath)+"/DBTouchPair.bundle";
+    var bundle=$.NSBundle.bundleWithPath(path);
+    if(bundle && bundle.load && $.NSClassFromString("TPSystemKeyboard").showKeyboard)return;
+  }catch(e){}
+  quickAlert("未能打开辅助功能键盘","请在系统设置 → 辅助功能 → 键盘中开启辅助功能键盘。");
+}
+function launchGlide(){
  hidePad();
  if(state.isVoiceActive)stopVoice();
  try{
@@ -1305,11 +2033,34 @@ function moveStick(dx,dy){
   var c=pad.centers[6],r=pad.capSize/2;
   pad.cap.setFrameOrigin($.NSMakePoint(c.x-r+Math.round(dx*scale),c.y-r+Math.round(dy*scale)));
 }
-function buildPad(side){
-  var p=SIZE_PRESETS[state.sizeKey],fan=state.padLayout==="fan";
-  padGeometry(p,side);
+function showStick(pid,select){
+  var same=pad.layout==="stick" && pad.window && pad.window.isVisible &&
+    state.editPID===pid && !!pad.selectPID===select;
+  hidePad();
+  if(same || pid!==frontPID())return;
+  if(!pad.window || pad.layout!=="stick" || pad.sizeKey!==state.sizeKey)buildPad(0,true);
+  state.editPID=pid;
+  setSelection(select);
+  var f=state.panel.frame,v=state.panel.screen.visibleFrame;
+  var x=f.origin.x+f.size.width-4-SIZE_PRESETS[state.sizeKey].cell/2-pad.w/2;
+  var y=f.origin.y+f.size.height+8;
+  if(y+pad.h+8>v.origin.y+v.size.height)y=f.origin.y-pad.h-8;
+  var o=clampOriginToVisibleScreens(x,y,pad.w,pad.h);
+  pad.window.setFrameOrigin($.NSMakePoint(o.x,o.y));
+  pad.window.orderFrontRegardless;
+  state.keysBox.setFillColor(color(.17,.38,.87,1));
+}
+function buildPad(side,solo){
+  var p=SIZE_PRESETS[state.sizeKey],fan=solo || state.padLayout==="fan";
+  pad.mouseIcon=null;
+  if(solo){
+    pad.d=p.badgeSize+20;
+    pad.step=pad.w=pad.h=pad.d+4;
+    pad.centers=[];
+    pad.centers[6]={x:pad.w/2,y:pad.h/2};
+  }else padGeometry(p,side);
   pad.sizeKey=state.sizeKey;
-  pad.layout=state.padLayout;
+  pad.layout=solo?"stick":state.padLayout;
   pad.side=side||-1;
   pad.buttons=[];
   var frame=$.NSMakeRect(0,0,pad.w,pad.h);
@@ -1360,7 +2111,7 @@ function buildPad(side){
       var textH=Math.ceil(quitLabel.intrinsicContentSize.height),textW=Math.ceil(quitLabel.intrinsicContentSize.width);
       quitLabel.setFrame($.NSMakeRect(c.x-textW/2,Math.round(c.y-textH/2),textW,textH));
       quitLabel.setAccessibilityLabel("退出当前应用 ⌘Q");root.addSubview(quitLabel);
-    }else if(i===12){glyph(root,"keyboard",c.x,c.y,size,white,"打开 Glide 键盘");}else if(i===10){glyph(root,"camera",c.x,c.y,size,white,"截屏");}else if(i===9){
+    }else if(i===12){glyph(root,"keyboard",c.x,c.y,size,white,"显示或收起分体键盘");}else if(i===10){glyph(root,"camera",c.x,c.y,size,white,"截屏");}else if(i===9){
       glyph(root,"key",c.x,c.y,size-1,color(1,0.82,0.40,1),"填入密码");
     }else if(i===7){
 
@@ -1378,9 +2129,10 @@ function buildPad(side){
 }
 function setSelection(on){
   pad.selectPID=on?state.editPID:0;
-  if(!pad.buttons[11])return;
+  if(!pad.buttons[6])return;
   [6,11].forEach(function(i){
     var b=pad.buttons[i];
+    if(!b)return;
     b.box.setFillColor(on?color(.49,.31,.94,1):b.fill);
   });
 }
@@ -1427,15 +2179,14 @@ function stopPad(){
   pad.buttons.forEach(function(b){b.box.setFillColor(b.fill);});
   if(pad.selectPID)setSelection(pad.selectPID===state.editPID);
 }
-function hidePad(){closeTrack();clearPointer();closeTrend();clearFill();setSelection(false);
+function hidePad(){closeBoard();closeTrack();clearPointer();closeTrend();clearFill();setSelection(false);
 
   stopPad();
   if(pad.window)pad.window.orderOut($());
   if(state.keysBox&&!state.isCapturing)state.keysBox.setFillColor(color(1,1,1,0.115));
 }
-function showShortcuts(){closeTrend();if(state.isCapturing)return;
+function showShortcuts(){closeBoard();closeTrend();if(state.isCapturing)return;
   if(pad.window && pad.window.isVisible){hidePad();return;}
-  if(!checkAccessibility(false)){checkAccessibility(true);openAccessibilitySettings();return;}
   var f=state.panel.frame, vf=state.panel.screen.visibleFrame;
   var side=(f.origin.x+f.size.width/2>=vf.origin.x+vf.size.width/2)?-1:1;
   if(!pad.window || pad.sizeKey!==state.sizeKey || pad.layout!==state.padLayout || (state.padLayout==="fan"&&pad.side!==side)){
@@ -1467,13 +2218,14 @@ function setPadLayout(mode){
   state.padLayout=mode;
   savePreferences();
   refreshMenuStates();
-  var wasOpen=pad.window&&pad.window.isVisible&&!pad.track&&!pad.list;
+  var wasOpen=pad.layout!=="stick"&&pad.window&&pad.window.isVisible&&!pad.track&&!pad.list;
   if(wasOpen){hidePad();showShortcuts();}
 }
 function choiceAt(pt){
   if(pad.list)return pickerHit(pt);
   var radius=pad.step/2;
   for(var i=0;i<pad.centers.length;i++){
+    if(!pad.centers[i])continue;
     var c=pad.centers[i],dx=pt.x-c.x,dy=pt.y-c.y;
     if(dx*dx+dy*dy<=radius*radius)return i;
   }
@@ -1721,7 +2473,7 @@ function slideGain(t,x,save){
 function openTrack(){
  if(pad.track||pad.list)return;
  var old=pad.window.frame,f=state.panel.frame,vf=state.panel.screen.visibleFrame;
- var w=Math.round(f.size.width),above=f.origin.y+f.size.height+7,below=f.origin.y-7;
+ var w=Math.round(f.size.width)+SIZE_PRESETS[state.sizeKey].cell,above=f.origin.y+f.size.height+7,below=f.origin.y-7;
  var up=vf.origin.y+vf.size.height-above-8,down=below-vf.origin.y-8;
  var h=Math.min(248,Math.floor(Math.max(up,down)));
  if(h<132)h=pad.h;
@@ -2088,6 +2840,10 @@ function registerPad(){
      pad.choice=choiceAt(pt);
      if(pad.list){pad.list.start=pt.y;pad.list.base=pad.list.offset;return;}
 
+     // Only the independent launcher works without TouchPill's own AX grant.
+     if(pad.choice>=0 && pad.choice!==12 && !checkAccessibility(false)){
+       pad.choice=-1;hidePad();checkAccessibility(true);openAccessibilitySettings();return;
+     }
      if(pointerPad.target)clearPointer();
      if(pad.choice===3)startDelete();
      if(pad.choice===6){
@@ -2124,7 +2880,7 @@ function registerPad(){
        try{openTrack();}catch(err){closeTrack();quickAlert("无法打开触摸板",String(err));}
        return;
      }
-     if(choice===12){showKeyboard();return;}
+     if(choice===12){openSplitBoard();return;}
      if(choice===10){triggerScreenshot();return;}
      if(choice===11){setSelection(!pad.selectPID);return;}
 
@@ -2318,11 +3074,30 @@ function refreshMenuStates() {
   if (items.sizeLarge)  items.sizeLarge.setState(state.sizeKey === "large" ? $.NSControlStateValueOn : $.NSControlStateValueOff);
 
   // Pad layout
+  if(items.fade)items.fade.setState(fade.enabled?1:0);
+  if(items.split)items.split.setState(board.split?1:0);
+  if(items.keyboard)items.keyboard.setTitle(board.visible?"收起内置键盘":"打开内置键盘");
   if (items.layoutGrid) items.layoutGrid.setState(state.padLayout === "grid" ? $.NSControlStateValueOn : $.NSControlStateValueOff);
   if (items.layoutFan)  items.layoutFan.setState(state.padLayout === "fan" ? $.NSControlStateValueOn : $.NSControlStateValueOff);
+
+  // Launch at login
+  if (items.launchAtLogin) {
+    var loginStatus = getLoginItemStatus();
+    if (loginStatus === 1) {
+      items.launchAtLogin.setTitle("开机自启");
+      items.launchAtLogin.setState($.NSControlStateValueOn);
+    } else if (loginStatus === 2) {
+      items.launchAtLogin.setTitle("开机自启（需在系统设置中允许…）");
+      items.launchAtLogin.setState($.NSControlStateValueMixed);
+    } else {
+      items.launchAtLogin.setTitle("开机自启");
+      items.launchAtLogin.setState($.NSControlStateValueOff);
+    }
+  }
 }
 
 function registerClasses() {
+  registerBoard();
   registerPad();
   registerTrack();
   registerTrend();
@@ -2355,6 +3130,12 @@ function registerClasses() {
       "onPointerFlash:": {types:["void",["id"]],implementation:function(timer){
         clearPointerFlash();
         if(pointerPad.target&&pad.window.isVisible)showPointer();
+      }},
+      "onBoardDelete:": {types:["void",["id"]],implementation:function(timer){
+        try{tickBoardDelete(timer);}catch(e){timer.invalidate;endBoardPress();boardPaint();}
+      }},
+      "onWheelDelete:": {types:["void",["id"]],implementation:function(timer){
+        try{tickWheelDelete(timer);}catch(e){timer.invalidate;if(wheel.gesture)cancelWheelGesture(wheel.gesture);}
       }},
       "onPadTick:": {types:["void",["id"]],implementation:function(timer){padTick();}},
       "onFireShortcutDown:": {
@@ -2402,7 +3183,10 @@ function registerClasses() {
         implementation: function(timer) {
           if(pad.list&&!sameApp(pad.list))clearFill();
           if(pad.selectPID&&frontPID()!==pad.selectPID)setSelection(false);
-          if (state.panel) refreshMeters();
+          if (state.panel){
+            refreshMeters();idleTick();
+            if(board.visible && JSON.stringify(currentBoardGeometry())!==board.signature)layoutBoard();
+          }
           var prev = state.axTrusted;
           var now = checkAccessibility(false);
           if (prev !== now) {
@@ -2480,6 +3264,22 @@ function registerClasses() {
         types: ["void", ["id"]],
         implementation: function(sender) { applySizePreset("large"); }
       },
+      "bindWheel:": {types:["void",["id"]],implementation:function(sender){
+        var t=Number(sender.tag),i=Math.floor(t/100),cmd=t%100;
+        if(t===-1){if(quickAlert("恢复默认轮盘？","将替换全部 24 个位置。","恢复","取消"))bindSlot(-1);return;}
+        if(cmd===90)chooseKey(i);else if(cmd===91)chooseApp(i);else bindSlot(i,cmd);
+      }},
+      "toggleFade:": {types:["void",["id"]],implementation:function(sender){
+        fade.enabled=!fade.enabled;getDefaults().setBoolForKey(!fade.enabled,DEFAULTS_PREFIX+"noFade");
+        wakePill();refreshMenuStates();
+      }},
+      "toggleSplit:": {types:["void",["id"]],implementation:function(sender){
+        board.split=!board.split;getDefaults().setBoolForKey(!board.split,DEFAULTS_PREFIX+"joined");
+        if(board.visible)layoutBoard();refreshMenuStates();
+      }},
+      "openSplitBoard:": {types:["void",["id"]],implementation:function(sender){openSplitBoard();}},
+      "toggleKeyboard:": {types:["void",["id"]],implementation:function(sender){showKeyboard();}},
+      "openGlide:": {types:["void",["id"]],implementation:function(sender){launchGlide();}},
       "setLayoutGrid:": {
         types: ["void", ["id"]],
         implementation: function(sender) { setPadLayout("grid"); }
@@ -2516,6 +3316,10 @@ function registerClasses() {
         types: ["void", ["id"]],
         implementation: function(sender) { resetWindowPosition(); }
       },
+      "toggleLaunchAtLogin:": {
+        types: ["void", ["id"]],
+        implementation: function(sender) { toggleLaunchAtLogin(); }
+      },
       "openAXSettings:": {
         types: ["void", ["id"]],
         implementation: function(sender) {
@@ -2542,41 +3346,36 @@ function registerClasses() {
       "menuForEvent:": function(event) { return $(); },
       "mouseDown:": function(event) {
         var loc = this.convertPointFromView(event.locationInWindow, $());
+        wakePill();
         state.tapTarget = zone(loc.x,SIZE_PRESETS[state.sizeKey],loc.y);
-        if(state.tapTarget==="return"){
-          state.returnPID=frontPID();
-          state.returnBox.setFillColor(color(.17,.38,.87,1));
-        }
+        closeWheel();
         state.dragStartMouse = $.NSEvent.mouseLocation;
+        if(state.tapTarget==="keys" && wheelAllowed()){
+          wheel.gesture={x:state.dragStartMouse.x,y:state.dragStartMouse.y,
+            time:Number(event.timestamp)*1000,pid:frontPID(),mode:"pending",index:-1};
+        }
         state.dragStartOrigin = state.panel.frame.origin;
         state.isDragging = false;
       },
       "mouseDragged:": function(event) {
-        if (state.dragStartMouse) moveGesture($.NSEvent.mouseLocation);
+        if (state.dragStartMouse) updateGesture($.NSEvent.mouseLocation,Number(event.timestamp)*1000);
       },
       "mouseUp:": function(event) {
         if (!state.dragStartMouse) return;
-        moveGesture($.NSEvent.mouseLocation);
+        updateGesture($.NSEvent.mouseLocation,Number(event.timestamp)*1000);
+        var g=wheel.gesture;
+        closeWheel();
         var moved = state.isDragging, target = state.tapTarget;
         state.dragStartMouse = state.dragStartOrigin = state.tapTarget = null;
         state.isDragging = false;
-        if(target==="return")state.returnBox.setFillColor(color(1,1,1,.115));
         if (moved) { saveWindowPosition(); return; }
+        if(g && g.mode!=="pending"){commitWheel(g);return;}
         var loc = this.convertPointFromView(event.locationInWindow, $());
         var p = SIZE_PRESETS[state.sizeKey];
         if (loc.x < 0 || loc.y < 0 || loc.x >= p.width || loc.y >= p.height || zone(loc.x,p,loc.y) !== target) return;
         if (target === "stats") {toggleTrend();return;}
-        if (target === "return") {
-          if(state.isVoiceActive || state.isCapturing || temporaryPaste || pad.list ||
-             state.returnPID<=0 || frontPID()!==state.returnPID)return;
-          if(!checkAccessibility(false)){checkAccessibility(true);openAccessibilitySettings();return;}
-          state.editPID=state.returnPID;
-          fireEdit(11);
-          return;
-        }
         if (target === "keys") {
-          showShortcuts();
-
+          if(pad.window && pad.window.isVisible)hidePad();
         } else if (state.isVoiceActive) {
           stopVoice();
         } else {
@@ -2639,11 +3438,19 @@ function buildMenu() {
   state.menuItems.sizeLarge  = addItem("  大（适合触屏）", "setSizeLarge:", true);
   menu.addItem($.NSMenuItem.separatorItem);
 
+  buildBindings(addItem("自定义双层轮盘","",true));
+  state.menuItems.fade=addItem("闲置 10 秒后淡化","toggleFade:",true);
+  addItem("显示或收起分体键盘","openSplitBoard:",true);
+  state.menuItems.keyboard=addItem("打开内置键盘","toggleKeyboard:",true);
+  state.menuItems.split=addItem("内置键盘左右分体","toggleSplit:",true);
+  if(glidePath())addItem("打开 Glide 键盘","openGlide:",true);
+  menu.addItem($.NSMenuItem.separatorItem);
   addItem("快捷面板样式", "", false);
   state.menuItems.layoutGrid = addItem("  四列网格（默认）", "setLayoutGrid:", true);
   state.menuItems.layoutFan  = addItem("  双层扇形", "setLayoutFan:", true);
   menu.addItem($.NSMenuItem.separatorItem);
 
+  state.menuItems.launchAtLogin = addItem("开机自启", "toggleLaunchAtLogin:", true);
   state.menuItems.openAX = addItem("打开权限设置…", "openAXSettings:", true);
   menu.addItem($.NSMenuItem.separatorItem);
 
@@ -2714,14 +3521,10 @@ function setupFloatingPanel() {
   micImgView.setImageScaling($.NSImageScaleNone);
   rootView.addSubview(micImgView);
 
-  state.returnBox=rectBox(rootView,$.NSMakeRect(0,0,40,40),20,color(1,1,1,0.115));
-  state.returnImageView=$.NSImageView.alloc.initWithFrame($.NSMakeRect(0,0,40,40));
-  state.returnImageView.setImageScaling($.NSImageScaleNone);
-  state.returnImageView.setAccessibilityLabel("回车");
-  rootView.addSubview(state.returnImageView);
   state.keysBox=rectBox(rootView,$.NSMakeRect(0,0,40,40),20,color(1,1,1,0.115));
   var keysImgView=$.NSImageView.alloc.initWithFrame($.NSMakeRect(0,0,40,40));
   keysImgView.setImageScaling($.NSImageScaleNone);
+  keysImgView.setAccessibilityLabel("滑动打开双层轮盘");
   rootView.addSubview(keysImgView);
   state.labels=meters.map(function(name,i){
     var label=$.NSTextField.labelWithString(name+" —");
