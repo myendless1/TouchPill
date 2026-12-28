@@ -6,8 +6,8 @@ OUT_DIR="${1:-$ROOT/build}"
 APP="$OUT_DIR/TouchPill.app"
 BUNDLE_ID="${TOUCHPILL_BUNDLE_ID:-com.local.TouchPill}"
 SIGN_ID="${TOUCHPILL_SIGN_ID:--}"
-VERSION="1.0.19"
-BUILD_NUM="119"
+VERSION="1.0.32"
+BUILD_NUM="132"
 
 mkdir -p "$OUT_DIR"
 rm -rf "$APP"
@@ -46,8 +46,8 @@ cat >"$PAIR/Contents/Info.plist" <<'INFO'
 </dict></plist>
 INFO
 
-clang -fobjc-arc -O2 -framework AppKit -framework IOKit -bundle \
-  "$ROOT/src/DBTouchPair.m" -o "$PAIR/Contents/MacOS/DBTouchPair"
+clang -fobjc-arc -O2 -framework AppKit -framework IOKit -framework Carbon -bundle \
+  "$ROOT/src/DBTouchPair.m" "$ROOT/src/SystemKeyboard.m" -o "$PAIR/Contents/MacOS/DBTouchPair"
 
 echo "Signing bundle (identity: $SIGN_ID)..."
 codesign --force --sign "$SIGN_ID" --timestamp=none "$PAIR"
